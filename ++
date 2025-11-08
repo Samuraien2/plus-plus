@@ -1,0 +1,139 @@
+#!/bin/bash
+if [ "$1" = "--help" ]; then
+  echo "usage: $0 [options]"
+  echo "options:"
+  echo "  -l, --list-options     list options"
+  echo "  -i, --info             print quick info"
+  echo "  -r, --release          enable release mode"
+  echo "  -d, --debug            enable debug mode"
+  echo "  -v, --verbose          print all commands run"
+  echo "  -c, --clean            run 'clean' task"
+  echo "  -h, --help             print help"
+  echo "  [task]                 run task"
+  echo "  [OPTION_NAME]=[value]  configure option"
+  exit
+fi
+
+parse_quoted_filenames() {
+    local input="$1"
+    parsed_files=() # global array
+    local file=""
+    local in_quotes=0
+    local char
+
+    while IFS= read -r -n1 char; do
+        if [[ $char == '"' ]]; then
+            ((in_quotes ^= 1))
+        elif [[ $char == ' ' && $in_quotes -eq 0 ]]; then
+            if [[ -n $file ]]; then
+                parsed_files+=("$file")
+                file=""
+            fi
+        else
+            file+="$char"         # append character to current filename
+        fi
+    done <<< "$input"
+
+    [[ -n $file ]] && parsed_files+=("$file")
+}
+
+is_inside_root() {
+  local root_dir="$(realpath "$PWD")"
+  local target="$(realpath "$1")"
+
+  [[ "$target" == "$root_dir" ]] || [[ "$target" == "$root_dir"/* ]]
+}
+
+ncopy_a() {
+  parse_quoted_filenames "$1"
+  cp -uv "${parsed_files[@]}"
+}
+
+PROJECT_NAME=""
+TARGET=""
+CC="cc"
+C_STD=""
+C_FLAGS=""
+LD_FLAGS=""
+LIBRARIES=""
+DEFINES=""
+ROOT_DIR="."
+BUILD_DIR=""
+BIN_DIR=""
+
+SOURCE_FILES=""
+
+if [ ! -f Plusfile ]; then
+  echo "Plusfile not found"
+  exit
+fi
+
+indent=""
+scope=0
+while read -r line; do
+  if [[ "$line" == *:* ]]; then
+    target="${line%%:*}"
+    deps="${line#*:}"
+    echo "$line"
+    if [ "$target" = PRE ]; then
+      echo "pre deps: $deps"
+    fi
+  elif [[ $line =~ project\ (.*) ]]; then
+    PROJECT_NAME=${BASH_REMATCH[1]}
+    TARGET=$PROJECT_NAME
+  elif [[ $line =~ ^exec\ (.*) ]]; then
+    if [ $scope = 0 ]; then
+      echo "\$ ${BASH_REMATCH[1]}"
+    fi
+  elif [[ $line =~ ^cc\ (.*) ]]; then
+    CC=${BASH_REMATCH[1]}
+  elif [[ $line =~ ^flags\ (.*) ]]; then
+    FLAGS=${BASH_REMATCH[1]}
+  elif [[ $line =~ ^cflags\ (.*) ]]; then
+    C_FLAGS=${BASH_REMATCH[1]}
+  elif [[ $line =~ ^src\ (.*) ]]; then
+    SOURCE_FILES=${BASH_REMATCH[1]}
+  elif [[ $line =~ ^stdc\ (.*) ]]; then
+    C_STD=${BASH_REMATCH[1]}
+  elif [[ $line =~ ^cdef\ (.*) ]]; then
+    DEFINES=${BASH_REMATCH[1]}
+  elif [[ $line =~ ^link-libs\ (.*) ]]; then
+    LIBRARIES=${BASH_REMATCH[1]}
+  elif [[ $line =~ ^ncopy-a\ (.*) ]]; then
+    if [ $scope = 0 ]; then
+      echo "$ cp ${BASH_REMATCH[1]} &"
+      ncopy_a "${BASH_REMATCH[1]}"
+    fi
+  elif [[ $line =~ ^export\ (.*) ]]; then
+    echo "export: '${BASH_REMATCH[1]}'"
+  else
+    echo "???: $line"
+  fi
+done < Plusfile
+
+
+echo "Project: $PROJECT_NAME"
+echo "Target: $TARGET"
+echo "CC: $CC"
+
+SOURCE_FILES=( $SOURCE_FILES )
+echo "SRC: $SOURCE_FILES"
+
+FLAGS="${FLAGS%\"}"
+FLAGS="${FLAGS#\"}"
+C_FLAGS="${C_FLAGS%\"}"
+C_FLAGS="${C_FLAGS#\"}"
+for word in $DEFINES; do  
+  C_FLAGS+=" -D$word"
+done
+if [ -n "$C_STD" ]; then
+  C_FLAGS+=" -std=c$C_STD"
+fi
+C_FLAGS+=$FLAGS
+
+for word in $LIBRARIES; do
+  LD_FLAGS+=" -l$word"
+done
+
+echo "C_FLAGS: $C_FLAGS"
+echo "LD_FLAGS:$LD_FLAGS"
